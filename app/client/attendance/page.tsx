@@ -5,6 +5,11 @@ import { subMonths, format, parseISO } from "date-fns";
 import { CalendarDays, Loader2, Save } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/auth-context";
+import {
+  getCachedData,
+  invalidateStudioCache,
+  setCachedData,
+} from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   getClientMonthlyCycle,
@@ -38,6 +43,12 @@ import {
 type PeriodFilter = "current_month" | "previous_month" | "all" | "custom";
 type StatusFilter = "all" | "present" | "absent" | "cancelled";
 
+interface ClientAttendanceCache {
+  sessions: YogaSession[];
+  participants: SessionParticipant[];
+  attendance: AttendanceRecord[];
+}
+
 export default function ClientAttendancePage() {
   const { profile, studioSettings, publicStudio } = useAuth();
   const rawStudioName = studioSettings?.studio_name || publicStudio.studio_name;
@@ -48,12 +59,23 @@ export default function ClientAttendancePage() {
   const timezone = studioSettings?.timezone || publicStudio.timezone || "Asia/Kolkata";
   const todayIso = getTodayIsoInTimezone(timezone);
   const [todayYear, todayMonth] = todayIso.split("-").map(Number);
+  const profileId = profile?.id ?? null;
+  const cacheKey = profileId ? `client-attendance:${profileId}` : "";
 
-  const [loading, setLoading] = useState(true);
+  const [initialCache] = useState<ClientAttendanceCache | null>(() =>
+    cacheKey ? getCachedData<ClientAttendanceCache>(cacheKey) : null,
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
-  const [sessions, setSessions] = useState<YogaSession[]>([]);
-  const [participants, setParticipants] = useState<SessionParticipant[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [sessions, setSessions] = useState<YogaSession[]>(
+    () => initialCache?.sessions ?? [],
+  );
+  const [participants, setParticipants] = useState<SessionParticipant[]>(
+    () => initialCache?.participants ?? [],
+  );
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(
+    () => initialCache?.attendance ?? [],
+  );
   const [remarkDrafts, setRemarkDrafts] = useState<Record<string, string>>({});
   const [savingRemarkSessionId, setSavingRemarkSessionId] = useState<string | null>(null);
 
@@ -64,10 +86,9 @@ export default function ClientAttendancePage() {
   );
   const [customEnd, setCustomEnd] = useState(todayIso);
   const [refreshTick, setRefreshTick] = useState(0);
-  const profileId = profile?.id ?? null;
 
   function loadHistory() {
-    setLoading(true);
+    if (profileId) invalidateStudioCache("client-");
     setError(null);
     setRefreshTick((n) => n + 1);
   }
@@ -97,12 +118,20 @@ export default function ClientAttendancePage() {
         if (attRes.error) throw attRes.error;
 
         if (!active) return;
-        setSessions((sessionsRes.data ?? []) as YogaSession[]);
-        setParticipants((partRes.data ?? []) as SessionParticipant[]);
-        setAttendance((attRes.data ?? []) as AttendanceRecord[]);
+        const payload: ClientAttendanceCache = {
+          sessions: (sessionsRes.data ?? []) as YogaSession[],
+          participants: (partRes.data ?? []) as SessionParticipant[],
+          attendance: (attRes.data ?? []) as AttendanceRecord[],
+        };
+        setSessions(payload.sessions);
+        setParticipants(payload.participants);
+        setAttendance(payload.attendance);
+        if (cacheKey) setCachedData(cacheKey, payload);
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load attendance history."));
+        if (!cacheKey || !getCachedData<ClientAttendanceCache>(cacheKey)) {
+          setError(toHumanErrorMessage(err, "Unable to load attendance history."));
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -112,7 +141,7 @@ export default function ClientAttendancePage() {
     return () => {
       active = false;
     };
-  }, [profileId, refreshTick]);
+  }, [profileId, cacheKey, refreshTick]);
 
   const participantSet = useMemo(
     () => new Set(participants.map((p) => p.session_id)),

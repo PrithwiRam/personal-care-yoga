@@ -5,6 +5,11 @@ import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Layers, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  getCachedData,
+  invalidateStudioCache,
+  setCachedData,
+} from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { batchSchema } from "@/lib/validation/schemas";
 import { formatTimeDisplay } from "@/lib/utils/date";
@@ -31,10 +36,15 @@ import type { z } from "zod";
 
 type BatchFormValues = z.infer<typeof batchSchema>;
 
+const BATCHES_CACHE_KEY = "admin-batches";
+
 export default function AdminBatchesPage() {
-  const [loading, setLoading] = useState(true);
+  const [initialCache] = useState<Batch[] | null>(() =>
+    getCachedData<Batch[]>(BATCHES_CACHE_KEY),
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
-  const [batches, setBatches] = useState<Batch[]>([]);
+  const [batches, setBatches] = useState<Batch[]>(() => initialCache ?? []);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Batch | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Batch | null>(null);
@@ -60,7 +70,7 @@ export default function AdminBatchesPage() {
   const [refreshTick, setRefreshTick] = useState(0);
 
   function loadBatches() {
-    setLoading(true);
+    invalidateStudioCache();
     setError(null);
     setRefreshTick((n) => n + 1);
   }
@@ -77,10 +87,14 @@ export default function AdminBatchesPage() {
           .order("name", { ascending: true });
         if (fetchErr) throw fetchErr;
         if (!active) return;
-        setBatches((data ?? []) as Batch[]);
+        const list = (data ?? []) as Batch[];
+        setBatches(list);
+        setCachedData(BATCHES_CACHE_KEY, list);
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load batches."));
+        if (!getCachedData<Batch[]>(BATCHES_CACHE_KEY)) {
+          setError(toHumanErrorMessage(err, "Unable to load batches."));
+        }
       } finally {
         if (active) setLoading(false);
       }

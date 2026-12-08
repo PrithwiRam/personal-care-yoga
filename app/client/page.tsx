@@ -5,6 +5,11 @@ import Link from "next/link";
 import { ArrowRight, Loader2, Save } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/auth-context";
+import {
+  getCachedData,
+  invalidateStudioCache,
+  setCachedData,
+} from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   calculateClientAttendanceSummary,
@@ -33,6 +38,12 @@ import {
   type YogaSession,
 } from "@/types/database";
 
+interface ClientPortalCache {
+  sessions: YogaSession[];
+  participants: SessionParticipant[];
+  attendance: AttendanceRecord[];
+}
+
 export default function ClientDashboardPage() {
   const { profile, studioSettings, publicStudio } = useAuth();
   const rawStudioName = studioSettings?.studio_name || publicStudio.studio_name;
@@ -42,22 +53,32 @@ export default function ClientDashboardPage() {
       : rawStudioName;
   const timezone = studioSettings?.timezone || publicStudio.timezone || "Asia/Kolkata";
   const todayIso = getTodayIsoInTimezone(timezone);
+  const profileId = profile?.id ?? null;
+  const cacheKey = profileId ? `client-dashboard:${profileId}` : "";
 
-  const [loading, setLoading] = useState(true);
+  const [initialCache] = useState<ClientPortalCache | null>(() =>
+    cacheKey ? getCachedData<ClientPortalCache>(cacheKey) : null,
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
-  const [sessions, setSessions] = useState<YogaSession[]>([]);
-  const [participants, setParticipants] = useState<SessionParticipant[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [sessions, setSessions] = useState<YogaSession[]>(
+    () => initialCache?.sessions ?? [],
+  );
+  const [participants, setParticipants] = useState<SessionParticipant[]>(
+    () => initialCache?.participants ?? [],
+  );
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(
+    () => initialCache?.attendance ?? [],
+  );
   const [remarkDrafts, setRemarkDrafts] = useState<Record<string, string>>({});
   const [savingRemarkSessionId, setSavingRemarkSessionId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
-  const profileId = profile?.id ?? null;
 
   const loadClientData = useCallback(() => {
-    setLoading(true);
+    if (profileId) invalidateStudioCache(`client-`);
     setError(null);
     setRefreshTick((n) => n + 1);
-  }, []);
+  }, [profileId]);
 
   useEffect(() => {
     if (!profileId) return;
@@ -84,12 +105,20 @@ export default function ClientDashboardPage() {
         if (attRes.error) throw attRes.error;
 
         if (!active) return;
-        setSessions((sessionsRes.data ?? []) as YogaSession[]);
-        setParticipants((partRes.data ?? []) as SessionParticipant[]);
-        setAttendance((attRes.data ?? []) as AttendanceRecord[]);
+        const payload: ClientPortalCache = {
+          sessions: (sessionsRes.data ?? []) as YogaSession[],
+          participants: (partRes.data ?? []) as SessionParticipant[],
+          attendance: (attRes.data ?? []) as AttendanceRecord[],
+        };
+        setSessions(payload.sessions);
+        setParticipants(payload.participants);
+        setAttendance(payload.attendance);
+        if (cacheKey) setCachedData(cacheKey, payload);
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load your attendance summary."));
+        if (!cacheKey || !getCachedData<ClientPortalCache>(cacheKey)) {
+          setError(toHumanErrorMessage(err, "Unable to load your attendance summary."));
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -99,7 +128,7 @@ export default function ClientDashboardPage() {
     return () => {
       active = false;
     };
-  }, [profileId, refreshTick]);
+  }, [profileId, cacheKey, refreshTick]);
 
   const cycle = useMemo(() => {
     if (!profile) return null;

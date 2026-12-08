@@ -17,6 +17,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/auth-context";
+import {
+  getCachedData,
+  invalidateStudioCache,
+  setCachedData,
+} from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { invokeEdgeFunction } from "@/lib/supabase/functions";
 import {
@@ -64,6 +69,14 @@ import {
 
 type SortKey = "name_asc" | "name_desc" | "id_asc" | "joining_desc" | "classes_desc";
 
+interface ClientsCachePayload {
+  clients: ClientWithDetails[];
+  batches: Batch[];
+  cycleAttendanceCounts: Array<[string, number]>;
+}
+
+const CLIENTS_CACHE_KEY = "admin-clients";
+
 function ClientsPageContent() {
   const searchParams = useSearchParams();
   const { studioSettings, publicStudio } = useAuth();
@@ -71,12 +84,17 @@ function ClientsPageContent() {
   const timezone = studioSettings?.timezone || publicStudio.timezone || "Asia/Kolkata";
   const todayIso = getTodayIsoInTimezone(timezone);
 
-  const [loading, setLoading] = useState(true);
+  const [initialCache] = useState<ClientsCachePayload | null>(() =>
+    getCachedData<ClientsCachePayload>(CLIENTS_CACHE_KEY),
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
-  const [clients, setClients] = useState<ClientWithDetails[]>([]);
-  const [batches, setBatches] = useState<Batch[]>([]);
+  const [clients, setClients] = useState<ClientWithDetails[]>(
+    () => initialCache?.clients ?? [],
+  );
+  const [batches, setBatches] = useState<Batch[]>(() => initialCache?.batches ?? []);
   const [cycleAttendanceCounts, setCycleAttendanceCounts] = useState<Map<string, number>>(
-    new Map(),
+    () => new Map(initialCache?.cycleAttendanceCounts ?? []),
   );
 
   const [search, setSearch] = useState("");
@@ -98,7 +116,7 @@ function ClientsPageContent() {
   const [refreshTick, setRefreshTick] = useState(0);
 
   const loadClients = useCallback(() => {
-    setLoading(true);
+    invalidateStudioCache();
     setError(null);
     setRefreshTick((n) => n + 1);
   }, []);
@@ -208,9 +226,16 @@ function ClientsPageContent() {
         setBatches(batchList);
         setClients(combined);
         setCycleAttendanceCounts(countMap);
+        setCachedData<ClientsCachePayload>(CLIENTS_CACHE_KEY, {
+          clients: combined,
+          batches: batchList,
+          cycleAttendanceCounts: Array.from(countMap.entries()),
+        });
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load client directory."));
+        if (!getCachedData<ClientsCachePayload>(CLIENTS_CACHE_KEY)) {
+          setError(toHumanErrorMessage(err, "Unable to load client directory."));
+        }
       } finally {
         if (active) setLoading(false);
       }

@@ -4,6 +4,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, Loader2, Printer, Save } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/auth-context";
+import {
+  getCachedData,
+  invalidateStudioCache,
+  setCachedData,
+} from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   calculateClientAttendanceSummary,
@@ -40,6 +45,17 @@ import {
 
 type ReportTab = "daily" | "monthly" | "register";
 
+interface ReportsCachePayload {
+  clients: Profile[];
+  batches: Batch[];
+  periods: MembershipPeriod[];
+  sessions: YogaSession[];
+  participants: SessionParticipant[];
+  attendance: AttendanceRecord[];
+}
+
+const REPORTS_CACHE_KEY = "admin-reports";
+
 const MONTH_NAMES = [
   "January",
   "February",
@@ -62,16 +78,27 @@ export default function AdminReportsPage() {
   const todayIso = getTodayIsoInTimezone(timezone);
   const [todayYear, todayMonth] = todayIso.split("-").map(Number);
 
+  const [initialCache] = useState<ReportsCachePayload | null>(() =>
+    getCachedData<ReportsCachePayload>(REPORTS_CACHE_KEY),
+  );
   const [activeTab, setActiveTab] = useState<ReportTab>("monthly");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
 
-  const [clients, setClients] = useState<Profile[]>([]);
-  const [batches, setBatches] = useState<Batch[]>([]);
-  const [periods, setPeriods] = useState<MembershipPeriod[]>([]);
-  const [sessions, setSessions] = useState<YogaSession[]>([]);
-  const [participants, setParticipants] = useState<SessionParticipant[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [clients, setClients] = useState<Profile[]>(() => initialCache?.clients ?? []);
+  const [batches, setBatches] = useState<Batch[]>(() => initialCache?.batches ?? []);
+  const [periods, setPeriods] = useState<MembershipPeriod[]>(
+    () => initialCache?.periods ?? [],
+  );
+  const [sessions, setSessions] = useState<YogaSession[]>(
+    () => initialCache?.sessions ?? [],
+  );
+  const [participants, setParticipants] = useState<SessionParticipant[]>(
+    () => initialCache?.participants ?? [],
+  );
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(
+    () => initialCache?.attendance ?? [],
+  );
 
   // Daily filters
   const [dailyDate, setDailyDate] = useState(todayIso);
@@ -90,7 +117,7 @@ export default function AdminReportsPage() {
   const [savingRowKey, setSavingRowKey] = useState<string | null>(null);
 
   const loadReportData = useCallback(() => {
-    setLoading(true);
+    invalidateStudioCache();
     setError(null);
     setRefreshTick((n) => n + 1);
   }, []);
@@ -127,15 +154,26 @@ export default function AdminReportsPage() {
         if (attRes.error) throw attRes.error;
 
         if (!active) return;
-        setClients((clientsRes.data ?? []) as Profile[]);
-        setBatches((batchesRes.data ?? []) as Batch[]);
-        setPeriods((periodsRes.data ?? []) as MembershipPeriod[]);
-        setSessions((sessionsRes.data ?? []) as YogaSession[]);
-        setParticipants((partRes.data ?? []) as SessionParticipant[]);
-        setAttendance((attRes.data ?? []) as AttendanceRecord[]);
+        const payload: ReportsCachePayload = {
+          clients: (clientsRes.data ?? []) as Profile[],
+          batches: (batchesRes.data ?? []) as Batch[],
+          periods: (periodsRes.data ?? []) as MembershipPeriod[],
+          sessions: (sessionsRes.data ?? []) as YogaSession[],
+          participants: (partRes.data ?? []) as SessionParticipant[],
+          attendance: (attRes.data ?? []) as AttendanceRecord[],
+        };
+        setClients(payload.clients);
+        setBatches(payload.batches);
+        setPeriods(payload.periods);
+        setSessions(payload.sessions);
+        setParticipants(payload.participants);
+        setAttendance(payload.attendance);
+        setCachedData(REPORTS_CACHE_KEY, payload);
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load attendance reports."));
+        if (!getCachedData<ReportsCachePayload>(REPORTS_CACHE_KEY)) {
+          setError(toHumanErrorMessage(err, "Unable to load attendance reports."));
+        }
       } finally {
         if (active) setLoading(false);
       }

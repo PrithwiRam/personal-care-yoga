@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { CalendarDays, Home, LogOut, User } from "lucide-react";
@@ -33,6 +34,16 @@ export function ClientShell({ children }: { children: React.ReactNode }) {
     publicStudio,
     signOut,
   } = useRoleGuard({ requiredRole: "client" });
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const timer = window.setTimeout(() => {
+      for (const item of CLIENT_NAV) {
+        router.prefetch(item.href);
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [isAuthorized, router]);
 
   if (!isConfigured) {
     return <ConfigRequiredView missingVars={missingEnvVars} />;

@@ -18,6 +18,11 @@ import {
 } from "lucide-react";
 import { format, parseISO, subDays } from "date-fns";
 import { useAuth } from "@/lib/auth/auth-context";
+import {
+  getCachedData,
+  invalidateStudioCache,
+  setCachedData,
+} from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   calculateClientAttendanceSummary,
@@ -68,26 +73,48 @@ const PresentAbsentDistributionChart = dynamic(
   { ssr: false, loading: () => <Skeleton className="h-72 w-full" /> },
 );
 
+interface DashboardCachePayload {
+  clients: Profile[];
+  batches: Batch[];
+  periods: MembershipPeriod[];
+  sessions: YogaSession[];
+  participants: SessionParticipant[];
+  attendance: AttendanceRecord[];
+}
+
+const DASHBOARD_CACHE_KEY = "admin-dashboard";
+
 export default function AdminDashboardPage() {
   const { studioSettings, publicStudio } = useAuth();
   const timezone = studioSettings?.timezone || publicStudio.timezone || "Asia/Kolkata";
   const todayIso = getTodayIsoInTimezone(timezone);
 
-  const [loading, setLoading] = useState(true);
+  const [initialCache] = useState<DashboardCachePayload | null>(() =>
+    getCachedData<DashboardCachePayload>(DASHBOARD_CACHE_KEY),
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
-  const [clients, setClients] = useState<Profile[]>([]);
-  const [batches, setBatches] = useState<Batch[]>([]);
-  const [periods, setPeriods] = useState<MembershipPeriod[]>([]);
-  const [sessions, setSessions] = useState<YogaSession[]>([]);
-  const [participants, setParticipants] = useState<SessionParticipant[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [clients, setClients] = useState<Profile[]>(() => initialCache?.clients ?? []);
+  const [batches, setBatches] = useState<Batch[]>(() => initialCache?.batches ?? []);
+  const [periods, setPeriods] = useState<MembershipPeriod[]>(
+    () => initialCache?.periods ?? [],
+  );
+  const [sessions, setSessions] = useState<YogaSession[]>(
+    () => initialCache?.sessions ?? [],
+  );
+  const [participants, setParticipants] = useState<SessionParticipant[]>(
+    () => initialCache?.participants ?? [],
+  );
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(
+    () => initialCache?.attendance ?? [],
+  );
   const [selectedTodaySessionId, setSelectedTodaySessionId] = useState<string>("");
   const [clientSearch, setClientSearch] = useState("");
   const [quickClient, setQuickClient] = useState<DashboardClientRow | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const loadDashboard = useCallback(() => {
-    setLoading(true);
+    invalidateStudioCache();
     setError(null);
     setRefreshTick((n) => n + 1);
   }, []);
@@ -143,12 +170,21 @@ export default function AdminDashboardPage() {
 
         if (!active) return;
 
-        setClients(loadedClients);
-        setBatches((batchesRes.data ?? []) as Batch[]);
-        setPeriods((periodsRes.data ?? []) as MembershipPeriod[]);
-        setSessions(loadedSessions);
-        setParticipants(loadedParticipants);
-        setAttendance(loadedAttendance);
+        const payload: DashboardCachePayload = {
+          clients: loadedClients,
+          batches: (batchesRes.data ?? []) as Batch[],
+          periods: (periodsRes.data ?? []) as MembershipPeriod[],
+          sessions: loadedSessions,
+          participants: loadedParticipants,
+          attendance: loadedAttendance,
+        };
+        setClients(payload.clients);
+        setBatches(payload.batches);
+        setPeriods(payload.periods);
+        setSessions(payload.sessions);
+        setParticipants(payload.participants);
+        setAttendance(payload.attendance);
+        setCachedData(DASHBOARD_CACHE_KEY, payload);
 
         const todaySessions = loadedSessions.filter(
           (s) => s.session_date === todayIso && s.status !== "cancelled",
@@ -162,7 +198,9 @@ export default function AdminDashboardPage() {
         }
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load studio dashboard data."));
+        if (!getCachedData<DashboardCachePayload>(DASHBOARD_CACHE_KEY)) {
+          setError(toHumanErrorMessage(err, "Unable to load studio dashboard data."));
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -371,17 +409,11 @@ export default function AdminDashboardPage() {
       </div>
 
       {/* Quick Actions Bar */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         <Button asChild variant="outline" className="justify-start h-auto py-3">
-          <Link href="/admin/attendance">
-            <CheckSquare className="h-4 w-4 text-[#39563E]" />
-            <span>Mark Attendance</span>
-          </Link>
-        </Button>
-        <Button asChild variant="outline" className="justify-start h-auto py-3">
-          <Link href="/admin/clients?new=1">
-            <UserPlus className="h-4 w-4 text-[#39563E]" />
-            <span>Add New Client</span>
+          <Link href="/admin/clients">
+            <Users className="h-4 w-4 text-[#39563E]" />
+            <span>All Clients</span>
           </Link>
         </Button>
         <Button asChild variant="outline" className="justify-start h-auto py-3">
@@ -396,7 +428,7 @@ export default function AdminDashboardPage() {
             <span>Attendance History</span>
           </Link>
         </Button>
-        <Button asChild variant="outline" className="justify-start h-auto py-3 col-span-2 sm:col-span-1">
+        <Button asChild variant="outline" className="justify-start h-auto py-3">
           <Link href="/admin/reports">
             <BarChart3 className="h-4 w-4 text-[#39563E]" />
             <span>Monthly Report</span>
@@ -459,23 +491,15 @@ export default function AdminDashboardPage() {
               Tap any client to view short details or mark Morning / Evening attendance
             </CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-full sm:w-56">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7E887E]" />
-              <Input
-                aria-label="Search dashboard clients"
-                placeholder="Search client..."
-                value={clientSearch}
-                onChange={(e) => setClientSearch(e.target.value)}
-                className="h-9 pl-9 text-xs"
-              />
-            </div>
-            <Button asChild size="sm" variant="sage">
-              <Link href="/admin/clients?new=1">
-                <UserPlus className="h-3.5 w-3.5" />
-                Add Client
-              </Link>
-            </Button>
+          <div className="relative w-full sm:w-56">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#7E887E]" />
+            <Input
+              aria-label="Search dashboard clients"
+              placeholder="Search client..."
+              value={clientSearch}
+              onChange={(e) => setClientSearch(e.target.value)}
+              className="h-9 pl-9 text-xs"
+            />
           </div>
         </CardHeader>
         <CardContent>
@@ -489,18 +513,8 @@ export default function AdminDashboardPage() {
               }
               description={
                 clients.length === 0
-                  ? "Add your studio members one by one so they appear here for instant attendance marking."
+                  ? "Use the Add Client button at the top to add your studio members so they appear here for instant attendance marking."
                   : "Try clearing the search box."
-              }
-              action={
-                clients.length === 0 && (
-                  <Button asChild size="sm">
-                    <Link href="/admin/clients?new=1">
-                      <UserPlus className="h-4 w-4" />
-                      Add First Client
-                    </Link>
-                  </Button>
-                )
               }
             />
           ) : (

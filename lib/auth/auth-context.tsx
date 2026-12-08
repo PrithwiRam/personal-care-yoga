@@ -1,8 +1,17 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useRouter } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
+import { clearStudioCache } from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getSupabaseEnvConfig } from "@/lib/supabase/env";
 import type { Profile, PublicStudioInfo, StudioSettings, UserRole } from "@/types/database";
@@ -46,6 +55,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [studioSettings, setStudioSettings] = useState<StudioSettings | null>(null);
   const [publicStudio, setPublicStudio] = useState<PublicStudioInfo>(DEFAULT_STUDIO_INFO);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const profileRef = useRef<Profile | null>(null);
+  const studioSettingsRef = useRef<StudioSettings | null>(null);
+
+  useEffect(() => {
+    profileRef.current = profile;
+    studioSettingsRef.current = studioSettings;
+  }, [profile, studioSettings]);
 
   const clearAuthNotice = useCallback(() => setAuthNotice(null), []);
 
@@ -141,6 +158,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [envConfig.isConfigured, loadProfileForUser]);
 
   const signOut = useCallback(async () => {
+    clearStudioCache();
     if (!envConfig.isConfigured) return;
     const supabase = getSupabaseBrowserClient();
     await supabase.auth.signOut().catch(() => null);
@@ -158,10 +176,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const supabase = getSupabaseBrowserClient();
 
     async function init() {
-      await loadPublicStudio();
+      const [, sessionRes] = await Promise.all([
+        loadPublicStudio(),
+        supabase.auth.getSession(),
+      ]);
       const {
         data: { session },
-      } = await supabase.auth.getSession();
+      } = sessionRes;
 
       if (!mounted) return;
 
@@ -197,6 +218,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (!mounted) return;
       if (event === "SIGNED_OUT" || !session?.user) {
+        clearStudioCache();
         setUser(null);
         setProfile(null);
         setStudioSettings(null);
@@ -204,11 +226,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      if (
-        event === "SIGNED_IN" ||
-        event === "TOKEN_REFRESHED" ||
-        event === "USER_UPDATED"
-      ) {
+      if (event === "TOKEN_REFRESHED") {
+        setUser(session.user);
+        if (
+          profileRef.current?.id === session.user.id &&
+          studioSettingsRef.current !== null
+        ) {
+          return;
+        }
+        await loadProfileForUser(session.user);
+        if (mounted) setIsLoading(false);
+        return;
+      }
+
+      if (event === "SIGNED_IN" || event === "USER_UPDATED") {
         setUser(session.user);
         await loadProfileForUser(session.user);
         if (mounted) setIsLoading(false);
@@ -221,23 +252,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [envConfig.isConfigured, loadProfileForUser, loadPublicStudio]);
 
+  const contextValue = useMemo<AuthContextValue>(
+    () => ({
+      isConfigured: envConfig.isConfigured,
+      missingEnvVars: envConfig.missingVars,
+      isLoading,
+      user,
+      profile,
+      studioSettings,
+      publicStudio,
+      authNotice,
+      clearAuthNotice,
+      refreshProfile,
+      refreshStudioSettings: loadStudioSettings,
+      signOut,
+    }),
+    [
+      envConfig.isConfigured,
+      envConfig.missingVars,
+      isLoading,
+      user,
+      profile,
+      studioSettings,
+      publicStudio,
+      authNotice,
+      clearAuthNotice,
+      refreshProfile,
+      loadStudioSettings,
+      signOut,
+    ],
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        isConfigured: envConfig.isConfigured,
-        missingEnvVars: envConfig.missingVars,
-        isLoading,
-        user,
-        profile,
-        studioSettings,
-        publicStudio,
-        authNotice,
-        clearAuthNotice,
-        refreshProfile,
-        refreshStudioSettings: loadStudioSettings,
-        signOut,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );
@@ -260,31 +307,37 @@ export function useRoleGuard(options?: {
   const requiredRole = options?.requiredRole;
   const allowTemporaryPassword = options?.allowTemporaryPassword ?? false;
 
-  useEffect(() => {
-    if (!auth.isConfigured || auth.isLoading) return;
+  const { isConfigured, isLoading, user, profile, signOut } = auth;
 
-    if (!auth.user || !auth.profile) {
+  useEffect(() => {
+    if (!isConfigured || isLoading) return;
+
+    if (!user || !profile) {
       router.replace("/login");
       return;
     }
 
-    if (!auth.profile.is_active) {
-      auth.signOut().finally(() => {
+    if (!profile.is_active) {
+      signOut().finally(() => {
         router.replace("/login?reason=inactive");
       });
       return;
     }
 
-    if (auth.profile.must_change_password && !allowTemporaryPassword) {
+    if (profile.must_change_password && !allowTemporaryPassword) {
       router.replace("/change-password");
       return;
     }
 
-    if (requiredRole && auth.profile.role !== requiredRole) {
-      router.replace(auth.profile.role === "admin" ? "/admin" : "/client");
+    if (requiredRole && profile.role !== requiredRole) {
+      router.replace(profile.role === "admin" ? "/admin" : "/client");
     }
   }, [
-    auth,
+    isConfigured,
+    isLoading,
+    user,
+    profile,
+    signOut,
     allowTemporaryPassword,
     requiredRole,
     router,

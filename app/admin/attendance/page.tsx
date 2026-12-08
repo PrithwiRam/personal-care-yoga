@@ -23,6 +23,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/auth-context";
+import {
+  getCachedData,
+  invalidateStudioCache,
+  setCachedData,
+} from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getClientMonthlyCycle } from "@/lib/attendance/calculations";
 import {
@@ -67,6 +72,19 @@ interface DraftEntry {
 
 type BulkActionType = "present" | "absent" | "clear" | null;
 
+interface AttendanceDateCache {
+  batches?: Batch[];
+  sessions: YogaSession[];
+}
+
+interface AttendanceSheetCache {
+  eligibleClients: Profile[];
+  clientBatchNames: Array<[string, string]>;
+  clientCyclePresentCounts: Array<[string, number]>;
+  savedEntries: Array<[string, DraftEntry]>;
+  auditLogs: AuditLog[];
+}
+
 function AttendancePageContent() {
   const searchParams = useSearchParams();
   const initialDateParam = searchParams.get("date");
@@ -77,35 +95,70 @@ function AttendancePageContent() {
   const todayIso = getTodayIsoInTimezone(timezone);
   const initialStudioTime = getCurrentTimeHHMMInTimezone(timezone);
 
-  const [selectedDate, setSelectedDate] = useState<string>(
+  const initialDateKey =
     initialDateParam && /^\d{4}-\d{2}-\d{2}$/.test(initialDateParam)
       ? initialDateParam
-      : todayIso,
+      : todayIso;
+  const [initialDateCache] = useState<AttendanceDateCache | null>(() =>
+    getCachedData<AttendanceDateCache>(`attendance-date:${initialDateKey}`),
   );
-  const [batches, setBatches] = useState<Batch[]>([]);
-  const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>("all");
-  const [dateSessions, setDateSessions] = useState<YogaSession[]>([]);
-  const [selectedSessionId, setSelectedSessionId] = useState<string>(
-    initialSessionParam ?? "",
+  const [initialBatchesCache] = useState<Batch[] | null>(() =>
+    getCachedData<Batch[]>("attendance-batches"),
+  );
+  const resolvedInitialSessionId =
+    initialSessionParam &&
+    (!initialDateCache?.sessions.length ||
+      initialDateCache.sessions.some((s) => s.id === initialSessionParam))
+      ? initialSessionParam
+      : (initialDateCache?.sessions[0]?.id ?? "");
+  const [initialSheetCache] = useState<AttendanceSheetCache | null>(() =>
+    resolvedInitialSessionId
+      ? getCachedData<AttendanceSheetCache>(
+          `attendance-sheet:${resolvedInitialSessionId}`,
+        )
+      : null,
   );
 
-  const [eligibleClients, setEligibleClients] = useState<Profile[]>([]);
-  const [clientBatchNames, setClientBatchNames] = useState<Map<string, string>>(new Map());
+  const [selectedDate, setSelectedDate] = useState<string>(initialDateKey);
+  const [batches, setBatches] = useState<Batch[]>(() => initialBatchesCache ?? []);
+  const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>("all");
+  const [dateSessions, setDateSessions] = useState<YogaSession[]>(
+    () => initialDateCache?.sessions ?? [],
+  );
+  const [selectedSessionId, setSelectedSessionId] = useState<string>(
+    resolvedInitialSessionId,
+  );
+
+  const [eligibleClients, setEligibleClients] = useState<Profile[]>(
+    () => initialSheetCache?.eligibleClients ?? [],
+  );
+  const [clientBatchNames, setClientBatchNames] = useState<Map<string, string>>(
+    () => new Map(initialSheetCache?.clientBatchNames ?? []),
+  );
   const [clientCyclePresentCounts, setClientCyclePresentCounts] = useState<Map<string, number>>(
-    new Map(),
+    () => new Map(initialSheetCache?.clientCyclePresentCounts ?? []),
   );
   const [expandedDetailIds, setExpandedDetailIds] = useState<Set<string>>(new Set());
-  const [savedEntries, setSavedEntries] = useState<Map<string, DraftEntry>>(new Map());
-  const [draftEntries, setDraftEntries] = useState<Map<string, DraftEntry>>(new Map());
+  const [savedEntries, setSavedEntries] = useState<Map<string, DraftEntry>>(
+    () => new Map(initialSheetCache?.savedEntries ?? []),
+  );
+  const [draftEntries, setDraftEntries] = useState<Map<string, DraftEntry>>(
+    () => new Map(initialSheetCache?.savedEntries ?? []),
+  );
+  const [savingClientId, setSavingClientId] = useState<string | null>(null);
   const [deletingClientId, setDeletingClientId] = useState<string | null>(null);
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>(
+    () => initialSheetCache?.auditLogs ?? [],
+  );
 
   const [search, setSearch] = useState("");
   const [clientStatusFilter, setClientStatusFilter] = useState<
     "all" | "pending" | "present" | "absent"
   >("all");
-  const [loading, setLoading] = useState(true);
-  const [sheetLoading, setSheetLoading] = useState(false);
+  const [loading, setLoading] = useState(() => !initialDateCache);
+  const [sheetLoading, setSheetLoading] = useState(
+    () => Boolean(resolvedInitialSessionId) && !initialSheetCache,
+  );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
@@ -133,54 +186,101 @@ function AttendancePageContent() {
   const [sessionsRefreshTick, setSessionsRefreshTick] = useState(0);
   const [sheetRefreshTick, setSheetRefreshTick] = useState(0);
 
-  const loadSessionsForDate = useCallback((dateIso: string, preferredId?: string) => {
-    setLoading(true);
-    setError(null);
-    setSelectedDate(dateIso);
-    setPreferredSessionId(preferredId);
-    setSessionsRefreshTick((n) => n + 1);
+  const applyCachedSheet = useCallback((sessionId: string): boolean => {
+    const cachedSheet = getCachedData<AttendanceSheetCache>(
+      `attendance-sheet:${sessionId}`,
+    );
+    if (!cachedSheet) return false;
+    setEligibleClients(cachedSheet.eligibleClients);
+    setClientBatchNames(new Map(cachedSheet.clientBatchNames));
+    setClientCyclePresentCounts(new Map(cachedSheet.clientCyclePresentCounts));
+    setSavedEntries(new Map(cachedSheet.savedEntries));
+    setDraftEntries(new Map(cachedSheet.savedEntries));
+    setAuditLogs(cachedSheet.auditLogs);
+    setSheetLoading(false);
+    return true;
   }, []);
 
-  const loadAttendanceSheet = useCallback(() => {
-    setSheetLoading(true);
-    setError(null);
-    setSaveFailed(false);
-    setSheetRefreshTick((n) => n + 1);
-  }, []);
+  const loadSessionsForDate = useCallback(
+    (dateIso: string, preferredId?: string, silent = false) => {
+      const cached = getCachedData<AttendanceDateCache>(`attendance-date:${dateIso}`);
+      if (cached) {
+        setDateSessions(cached.sessions);
+        if (cached.sessions.length > 0) {
+          const targetId =
+            preferredId && cached.sessions.some((s) => s.id === preferredId)
+              ? preferredId
+              : cached.sessions[0].id;
+          setSelectedSessionId(targetId);
+          if (!applyCachedSheet(targetId) && !silent) {
+            setSheetLoading(true);
+          }
+        }
+        setLoading(false);
+      } else if (!silent) {
+        setLoading(true);
+      }
+      setError(null);
+      setSelectedDate(dateIso);
+      setPreferredSessionId(preferredId);
+      setSessionsRefreshTick((n) => n + 1);
+    },
+    [applyCachedSheet],
+  );
+
+  const loadAttendanceSheet = useCallback(
+    (silent = false) => {
+      if (!silent && selectedSessionId) {
+        const cached = getCachedData<AttendanceSheetCache>(
+          `attendance-sheet:${selectedSessionId}`,
+        );
+        if (!cached) {
+          setSheetLoading(true);
+        }
+      }
+      setError(null);
+      setSaveFailed(false);
+      setSheetRefreshTick((n) => n + 1);
+    },
+    [selectedSessionId],
+  );
 
   useEffect(() => {
     let active = true;
-    async function fetchBatches() {
-      const supabase = getSupabaseBrowserClient();
-      const { data } = await supabase
-        .from("batches")
-        .select("*")
-        .order("name", { ascending: true });
-      if (active && data) setBatches(data as Batch[]);
-    }
-    fetchBatches();
-    return () => {
-      active = false;
-    };
-  }, []);
+    const cachedDate = getCachedData<AttendanceDateCache>(
+      `attendance-date:${selectedDate}`,
+    );
 
-  useEffect(() => {
-    let active = true;
-    async function fetchSessionsForDate() {
+    async function fetchSessionsAndBatches() {
       try {
         const supabase = getSupabaseBrowserClient();
-        const { data, error: fetchErr } = await supabase
-          .from("sessions")
-          .select("*")
-          .eq("session_date", selectedDate)
-          .order("start_time", { ascending: true })
-          .order("created_at", { ascending: true });
+        const cachedBatches = getCachedData<Batch[]>("attendance-batches");
+        const [sessRes, batchRes] = await Promise.all([
+          supabase
+            .from("sessions")
+            .select("*")
+            .eq("session_date", selectedDate)
+            .order("start_time", { ascending: true })
+            .order("created_at", { ascending: true }),
+          cachedBatches
+            ? Promise.resolve({ data: cachedBatches, error: null })
+            : supabase.from("batches").select("*").order("name", { ascending: true }),
+        ]);
 
-        if (fetchErr) throw fetchErr;
+        if (sessRes.error) throw sessRes.error;
         if (!active) return;
 
-        const list = (data ?? []) as YogaSession[];
+        if (batchRes.data) {
+          const batchList = batchRes.data as Batch[];
+          setBatches(batchList);
+          setCachedData("attendance-batches", batchList);
+        }
+
+        const list = (sessRes.data ?? []) as YogaSession[];
         setDateSessions(list);
+        setCachedData<AttendanceDateCache>(`attendance-date:${selectedDate}`, {
+          sessions: list,
+        });
 
         if (list.length > 0) {
           const targetId =
@@ -188,7 +288,9 @@ function AttendancePageContent() {
               ? preferredSessionId
               : list[0].id;
           setSelectedSessionId(targetId);
-          setSheetLoading(true);
+          if (!getCachedData<AttendanceSheetCache>(`attendance-sheet:${targetId}`)) {
+            setSheetLoading(true);
+          }
         } else {
           setSelectedSessionId("");
           setEligibleClients([]);
@@ -198,12 +300,14 @@ function AttendancePageContent() {
         }
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load sessions for selected date."));
+        if (!cachedDate) {
+          setError(toHumanErrorMessage(err, "Unable to load sessions for selected date."));
+        }
       } finally {
         if (active) setLoading(false);
       }
     }
-    fetchSessionsForDate();
+    fetchSessionsAndBatches();
     return () => {
       active = false;
     };
@@ -212,6 +316,9 @@ function AttendancePageContent() {
   useEffect(() => {
     if (!selectedSessionId) return;
     let active = true;
+    const cachedSheet = getCachedData<AttendanceSheetCache>(
+      `attendance-sheet:${selectedSessionId}`,
+    );
 
     async function fetchSheet() {
       try {
@@ -227,12 +334,16 @@ function AttendancePageContent() {
         const partRows = (partRes.data ?? []) as SessionParticipant[];
         const attRows = (attRes.data ?? []) as AttendanceRecord[];
         const clientIds = partRows.map((p) => p.client_id);
+        const attIds = attRows.map((a) => a.id);
 
         let clientProfiles: Profile[] = [];
         const batchNameByClient = new Map<string, string>();
         const cycleCountsByClient = new Map<string, number>();
+        let logsList: AuditLog[] = [];
+
         if (clientIds.length > 0) {
-          const [profRes, periodsRes, batchesRes, presentAttRes, validSessRes] =
+          const cachedBatches = getCachedData<Batch[]>("attendance-batches");
+          const [profRes, periodsRes, batchesRes, presentAttRes, validSessRes, logsRes] =
             await Promise.all([
               supabase
                 .from("profiles")
@@ -244,7 +355,9 @@ function AttendancePageContent() {
                 .select("client_id, batch_id, end_date, start_date")
                 .in("client_id", clientIds)
                 .order("start_date", { ascending: false }),
-              supabase.from("batches").select("id, name"),
+              cachedBatches
+                ? Promise.resolve({ data: cachedBatches, error: null })
+                : supabase.from("batches").select("id, name"),
               supabase
                 .from("attendance")
                 .select("client_id, session_id")
@@ -254,9 +367,19 @@ function AttendancePageContent() {
                 .from("sessions")
                 .select("id, session_date, status")
                 .neq("status", "cancelled"),
+              attIds.length > 0
+                ? supabase
+                    .from("audit_logs")
+                    .select("*")
+                    .eq("entity_type", "attendance")
+                    .in("entity_id", attIds)
+                    .order("created_at", { ascending: false })
+                    .limit(20)
+                : Promise.resolve({ data: [] as AuditLog[], error: null }),
             ]);
           if (profRes.error) throw profRes.error;
           clientProfiles = (profRes.data ?? []) as Profile[];
+          logsList = (logsRes.data ?? []) as AuditLog[];
           const bMap = new Map(
             ((batchesRes.data ?? []) as Array<{ id: string; name: string }>).map((b) => [
               b.id,
@@ -312,30 +435,44 @@ function AttendancePageContent() {
           });
         }
 
-        const attIds = attRows.map((a) => a.id);
-        let logsList: AuditLog[] = [];
-        if (attIds.length > 0) {
-          const { data: logsData } = await supabase
-            .from("audit_logs")
-            .select("*")
-            .eq("entity_type", "attendance")
-            .in("entity_id", attIds)
-            .order("created_at", { ascending: false })
-            .limit(20);
-          logsList = (logsData ?? []) as AuditLog[];
-        }
-
         if (!active) return;
         setEligibleClients(clientProfiles);
         setClientBatchNames(batchNameByClient);
         setClientCyclePresentCounts(cycleCountsByClient);
         setSavedEntries(new Map(initialMap));
-        setDraftEntries(new Map(initialMap));
+        setDraftEntries((prev) => {
+          // Preserve unsubmitted edits if background refresh completes while user is marking
+          if (sheetRefreshTick === 0 && cachedSheet && prev.size > 0) {
+            let dirty = false;
+            for (const c of clientProfiles) {
+              const s = new Map(cachedSheet.savedEntries).get(c.id) ?? {
+                status: "unmarked" as LocalStatus,
+                notes: "",
+              };
+              const d = prev.get(c.id) ?? { status: "unmarked" as LocalStatus, notes: "" };
+              if (s.status !== d.status || s.notes.trim() !== d.notes.trim()) {
+                dirty = true;
+                break;
+              }
+            }
+            if (dirty) return prev;
+          }
+          return new Map(initialMap);
+        });
         setAuditLogs(logsList);
         setSaveFailed(false);
+        setCachedData<AttendanceSheetCache>(`attendance-sheet:${selectedSessionId}`, {
+          eligibleClients: clientProfiles,
+          clientBatchNames: Array.from(batchNameByClient.entries()),
+          clientCyclePresentCounts: Array.from(cycleCountsByClient.entries()),
+          savedEntries: Array.from(initialMap.entries()),
+          auditLogs: logsList,
+        });
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load attendance sheet."));
+        if (!cachedSheet) {
+          setError(toHumanErrorMessage(err, "Unable to load attendance sheet."));
+        }
       } finally {
         if (active) setSheetLoading(false);
       }
@@ -567,7 +704,9 @@ function AttendancePageContent() {
         `Created ${created.session_name} (${formatTimeDisplay(`${chosenStart}:00`)}, ${formatDurationHoursLabel(newDurationHours)}).`,
       );
       setShowNewSessionBox(false);
-      await loadSessionsForDate(selectedDate, created.id);
+      invalidateStudioCache("admin-");
+      invalidateStudioCache("attendance-date:");
+      loadSessionsForDate(selectedDate, created.id, true);
     } catch (err) {
       toast.error(toHumanErrorMessage(err, "Unable to create session."));
     } finally {
@@ -598,7 +737,9 @@ function AttendancePageContent() {
       if (updErr) throw updErr;
       toast.success("Session time and hours updated.");
       setEditingTimeOpen(false);
-      loadSessionsForDate(selectedDate, activeSession.id);
+      invalidateStudioCache("admin-");
+      invalidateStudioCache("attendance-date:");
+      loadSessionsForDate(selectedDate, activeSession.id, true);
     } catch (err) {
       toast.error(toHumanErrorMessage(err, "Unable to update session timing."));
     } finally {
@@ -615,19 +756,106 @@ function AttendancePageContent() {
         { p_session_id: activeSession.id },
       );
       if (rpcErr) throw rpcErr;
+      invalidateStudioCache("attendance-sheet:");
       toast.success(
         typeof data === "number" && data > 0
           ? `Added ${data} newly eligible member(s).`
           : "Eligible client list is already up to date.",
       );
-      loadAttendanceSheet();
+      loadAttendanceSheet(true);
     } catch (err) {
       toast.error(toHumanErrorMessage(err, "Unable to refresh participants."));
     }
   }
 
+  async function handleMarkSingleClientAttendance(client: Profile) {
+    if (!activeSession || savingClientId || saving || isReadOnly) return;
+    const entry = draftEntries.get(client.id) ?? { status: "unmarked", notes: "" };
+    const saved = savedEntries.get(client.id) ?? { status: "unmarked", notes: "" };
+    const trimmedNotes = entry.notes.trim();
+
+    if (entry.status === "unmarked" && saved.status === "unmarked") {
+      toast.error("Please select Present or Absent first.");
+      return;
+    }
+
+    setSavingClientId(client.id);
+    setSaveFailed(false);
+    try {
+      const supabase = getSupabaseBrowserClient();
+      const { error: rpcErr } = await supabase.rpc("save_session_attendance", {
+        p_session_id: activeSession.id,
+        p_entries: [
+          {
+            client_id: client.id,
+            status: entry.status,
+            notes: trimmedNotes || null,
+          },
+        ],
+        p_finalize: false,
+      });
+      if (rpcErr) throw rpcErr;
+
+      const normalizedEntry: DraftEntry = {
+        status: entry.status,
+        notes: trimmedNotes,
+      };
+      setSavedEntries((prev) => {
+        const next = new Map(prev);
+        next.set(client.id, normalizedEntry);
+        return next;
+      });
+      setDraftEntries((prev) => {
+        const next = new Map(prev);
+        next.set(client.id, normalizedEntry);
+        return next;
+      });
+
+      const cycle = getClientMonthlyCycle({
+        joiningDate: client.joining_date,
+        cycleStartDate: client.cycle_start_date,
+        cycleEndDate: client.cycle_end_date,
+      });
+      if (
+        activeSession.status !== "cancelled" &&
+        activeSession.session_date >= cycle.startDate &&
+        activeSession.session_date <= cycle.endDate
+      ) {
+        const delta =
+          (entry.status === "present" ? 1 : 0) -
+          (saved.status === "present" ? 1 : 0);
+        if (delta !== 0) {
+          setClientCyclePresentCounts((prev) => {
+            const next = new Map(prev);
+            next.set(client.id, Math.max(0, (next.get(client.id) ?? 0) + delta));
+            return next;
+          });
+        }
+      }
+
+      invalidateStudioCache("admin-");
+      invalidateStudioCache("client-");
+      invalidateStudioCache(`attendance-sheet:${activeSession.id}`);
+
+      toast.success(
+        entry.status === "unmarked"
+          ? `Cleared attendance for ${client.full_name}.`
+          : `Marked ${client.full_name} as ${entry.status === "present" ? "Present" : "Absent"}.`,
+      );
+    } catch (err) {
+      toast.error(
+        toHumanErrorMessage(
+          err,
+          `Failed to mark attendance for ${client.full_name}. Please retry.`,
+        ),
+      );
+    } finally {
+      setSavingClientId(null);
+    }
+  }
+
   async function handleDeleteClientAttendance(client: Profile) {
-    if (!activeSession || deletingClientId || saving || isReadOnly) return;
+    if (!activeSession || deletingClientId || savingClientId || saving || isReadOnly) return;
     const saved = savedEntries.get(client.id);
 
     // If not yet saved to DB, simply clear the local draft
@@ -656,8 +884,11 @@ function AttendancePageContent() {
       });
       if (rpcErr) throw rpcErr;
 
+      invalidateStudioCache("admin-");
+      invalidateStudioCache("client-");
+      invalidateStudioCache(`attendance-sheet:${activeSession.id}`);
       toast.success(`Deleted attendance entry for ${client.full_name}.`);
-      loadAttendanceSheet();
+      loadAttendanceSheet(true);
     } catch (err) {
       toast.error(toHumanErrorMessage(err, "Unable to delete attendance entry."));
     } finally {
@@ -689,14 +920,36 @@ function AttendancePageContent() {
 
       if (rpcErr) throw rpcErr;
 
+      const updatedMap = new Map<string, DraftEntry>();
+      for (const client of eligibleClients) {
+        const entry = draftEntries.get(client.id) ?? { status: "unmarked", notes: "" };
+        updatedMap.set(client.id, {
+          status: entry.status,
+          notes: entry.notes.trim(),
+        });
+      }
+      setSavedEntries(new Map(updatedMap));
+      setDraftEntries(new Map(updatedMap));
+      if (finalize) {
+        setDateSessions((prev) =>
+          prev.map((s) =>
+            s.id === activeSession.id ? { ...s, status: "completed" } : s,
+          ),
+        );
+      }
+
+      invalidateStudioCache("admin-");
+      invalidateStudioCache("client-");
+      invalidateStudioCache(`attendance-date:${selectedDate}`);
+      invalidateStudioCache(`attendance-sheet:${activeSession.id}`);
+
       toast.success(
         finalize
           ? "Attendance saved and session finalized as completed."
           : "Attendance saved successfully.",
       );
       setFinalizeConfirmOpen(false);
-      loadSessionsForDate(selectedDate, activeSession.id);
-      loadAttendanceSheet();
+      loadAttendanceSheet(true);
     } catch (err) {
       setSaveFailed(true);
       toast.error(
@@ -710,13 +963,33 @@ function AttendancePageContent() {
     }
   }
 
+  function applyDateChange(nextDate: string) {
+    const cachedDate = getCachedData<AttendanceDateCache>(`attendance-date:${nextDate}`);
+    if (cachedDate) {
+      setDateSessions(cachedDate.sessions);
+      if (cachedDate.sessions.length > 0) {
+        const nextSessionId = cachedDate.sessions[0].id;
+        setSelectedSessionId(nextSessionId);
+        if (!applyCachedSheet(nextSessionId)) {
+          setSheetLoading(true);
+        }
+      } else {
+        setSelectedSessionId("");
+      }
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+    setSelectedDate(nextDate);
+  }
+
   function requestDateChange(nextDate: string) {
     if (!nextDate) return;
     if (hasUnsavedChanges) {
       setPendingDateChange(nextDate);
       return;
     }
-    setSelectedDate(nextDate);
+    applyDateChange(nextDate);
   }
 
   const clientNameMap = useMemo(
@@ -947,7 +1220,13 @@ function AttendancePageContent() {
               <Select
                 id="att-session"
                 value={activeSession?.id ?? ""}
-                onChange={(e) => setSelectedSessionId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedSessionId(nextId);
+                  if (nextId && !applyCachedSheet(nextId)) {
+                    setSheetLoading(true);
+                  }
+                }}
                 disabled={filteredDateSessions.length === 0}
                 className="h-10"
               >
@@ -1186,7 +1465,7 @@ function AttendancePageContent() {
                   className="h-10 shrink-0"
                 >
                   <Save className="h-4 w-4" />
-                  {saving ? "Saving..." : "Save Changes"}
+                  {saving ? "Saving..." : "Save All Attendance"}
                 </Button>
               )}
             </div>
@@ -1269,8 +1548,8 @@ function AttendancePageContent() {
               }
             />
           ) : (
-            <div className="overflow-hidden rounded-[22px] border border-[#B5C6B2] bg-[#F4ECE0]/94 shadow-[0_6px_24px_-6px_rgba(38,51,40,0.12)] backdrop-blur-md">
-              <div className="flex items-center justify-between border-b border-[#B7C8B4] bg-[#D1E0CE]/80 px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-[#35503A] sm:grid sm:grid-cols-[1fr_auto_220px] sm:gap-3 sm:px-4">
+            <div className="overflow-hidden rounded-[22px] border border-[#B5C6B2] bg-[#F4ECE0]/96 shadow-[0_6px_24px_-6px_rgba(38,51,40,0.12)]">
+              <div className="flex items-center justify-between border-b border-[#B7C8B4] bg-[#D1E0CE]/80 px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-[#35503A] sm:grid sm:grid-cols-[1fr_auto_200px] sm:gap-3 sm:px-4">
                 <span>Client ({filteredClients.length})</span>
                 <span className="hidden sm:block">Attendance</span>
                 <span>Instructor Remarks</span>
@@ -1278,10 +1557,19 @@ function AttendancePageContent() {
 
               <div className="divide-y divide-[#D2C3A8]">
                 {filteredClients.map((client) => {
+                  const savedEntry = savedEntries.get(client.id) ?? {
+                    status: "unmarked",
+                    notes: "",
+                  };
                   const entry = draftEntries.get(client.id) ?? {
                     status: "unmarked",
                     notes: "",
                   };
+                  const isRowDirty =
+                    entry.status !== savedEntry.status ||
+                    entry.notes.trim() !== savedEntry.notes.trim();
+                  const hasSelectedStatus =
+                    entry.status === "present" || entry.status === "absent";
                   const cycle = getClientMonthlyCycle({
                     joiningDate: client.joining_date,
                     cycleStartDate: client.cycle_start_date,
@@ -1298,7 +1586,7 @@ function AttendancePageContent() {
                         entry.status === "absent" && "bg-[#F9F0EE]/75",
                       )}
                     >
-                      <div className="flex flex-col gap-2 sm:grid sm:grid-cols-[1fr_auto_220px] sm:items-center sm:gap-3">
+                      <div className="flex flex-col gap-2 sm:grid sm:grid-cols-[1fr_auto_200px] sm:items-center sm:gap-3">
                         {/* Cell 1: Client Name + ID + Cycle Meta */}
                         <div className="min-w-0">
                           <div className="flex items-center justify-between gap-2">
@@ -1348,15 +1636,15 @@ function AttendancePageContent() {
                           </p>
                         </div>
 
-                        {/* Cell 2: Present / Absent / Delete Buttons */}
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        {/* Cell 2: Present / Absent / Mark Attendance / Delete Buttons */}
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             disabled={isReadOnly}
                             onClick={() => setClientStatus(client.id, "present")}
                             aria-pressed={entry.status === "present"}
                             className={cn(
-                              "flex-1 sm:flex-none inline-flex min-h-11 sm:min-h-9 sm:h-9 min-w-[82px] items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50",
+                              "flex-1 sm:flex-none inline-flex min-h-11 sm:min-h-9 sm:h-9 min-w-[78px] items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50",
                               entry.status === "present"
                                 ? "border-[#39563E] bg-[#39563E] text-[#F4ECE0] shadow-xs"
                                 : "border-[#B5CBB4] bg-[#F4ECE0] text-[#39563E] hover:bg-[#D1E0CE]",
@@ -1372,7 +1660,7 @@ function AttendancePageContent() {
                             onClick={() => setClientStatus(client.id, "absent")}
                             aria-pressed={entry.status === "absent"}
                             className={cn(
-                              "flex-1 sm:flex-none inline-flex min-h-11 sm:min-h-9 sm:h-9 min-w-[82px] items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50",
+                              "flex-1 sm:flex-none inline-flex min-h-11 sm:min-h-9 sm:h-9 min-w-[78px] items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50",
                               entry.status === "absent"
                                 ? "border-[#B85C5C] bg-[#B85C5C] text-white shadow-xs"
                                 : "border-[#DFC1BD] bg-[#F4ECE0] text-[#853535] hover:bg-[#F7E8E6]",
@@ -1382,10 +1670,43 @@ function AttendancePageContent() {
                             Absent
                           </button>
 
+                          {!isReadOnly && (hasSelectedStatus || isRowDirty) && (
+                            isRowDirty ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="default"
+                                disabled={savingClientId === client.id || saving}
+                                onClick={() => handleMarkSingleClientAttendance(client)}
+                                className="w-full sm:w-auto min-h-11 sm:min-h-9 sm:h-9 px-3 text-xs font-semibold shrink-0"
+                              >
+                                {savingClientId === client.id ? (
+                                  <>
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    Saving...
+                                  </>
+                                ) : (
+                                  <>
+                                    <Save className="h-3.5 w-3.5" />
+                                    Mark Attendance
+                                  </>
+                                )}
+                              </Button>
+                            ) : (
+                              <span
+                                className="inline-flex h-11 sm:h-9 items-center gap-1 rounded-lg border border-[#B5CBB4] bg-[#DCE9D9] px-2.5 text-xs font-semibold text-[#35503A] shrink-0"
+                                title="Saved in database"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                                Saved
+                              </span>
+                            )
+                          )}
+
                           {!isReadOnly && entry.status !== "unmarked" && (
                             <button
                               type="button"
-                              disabled={deletingClientId === client.id}
+                              disabled={deletingClientId === client.id || savingClientId === client.id}
                               title="Delete attendance"
                               aria-label={`Delete attendance for ${client.full_name}`}
                               onClick={() => handleDeleteClientAttendance(client)}
@@ -1525,7 +1846,7 @@ function AttendancePageContent() {
                     ) : (
                       <>
                         <Save className="h-4 w-4" />
-                        Save Attendance
+                        Save All Attendance
                       </>
                     )}
                   </Button>
@@ -1560,7 +1881,7 @@ function AttendancePageContent() {
         }
         description={`This updates ${
           isFiltered ? "only the currently filtered clients" : "all eligible clients in this session"
-        } on screen. Click Save Attendance afterward to persist changes to the database.`}
+        } on screen. Click Mark Attendance or Save All Attendance afterward to persist changes to the database.`}
         confirmLabel="Apply Bulk Change"
         destructive={bulkConfirm === "clear" || bulkConfirm === "absent"}
         onConfirm={() => {
@@ -1589,7 +1910,7 @@ function AttendancePageContent() {
         destructive
         onConfirm={() => {
           if (pendingDateChange) {
-            setSelectedDate(pendingDateChange);
+            applyDateChange(pendingDateChange);
             setPendingDateChange(null);
           }
         }}

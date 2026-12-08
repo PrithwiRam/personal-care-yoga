@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -58,6 +58,16 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const timer = window.setTimeout(() => {
+      for (const item of ADMIN_NAV_ITEMS) {
+        router.prefetch(item.href);
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [isAuthorized, router]);
 
   if (!isConfigured) {
     return <ConfigRequiredView missingVars={missingEnvVars} />;

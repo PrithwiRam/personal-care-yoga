@@ -68,6 +68,7 @@ textarea {
 
 html,
 body {
+  min-height: 100%;
   background-color: #e5d9c3;
   background-image:
     linear-gradient(
@@ -76,7 +77,6 @@ body {
       rgba(229, 217, 195, 0.92) 48%,
       rgba(125, 158, 128, 0.45) 100%
     );
-  background-attachment: fixed;
   color: var(--foreground);
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;

@@ -362,6 +362,8 @@ test.describe("Interactive auth and role-guarded portal flows (with mocked Supab
     await expect(page.getByText("Total Classes / Client")).toBeVisible();
     await expect(page.getByText("7-Day Attendance Trend")).toHaveCount(0);
     await expect(page.getByText("Unmarked")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Add Client/i })).toHaveCount(1);
+    await expect(page.getByText("Add New Client")).toHaveCount(0);
     // Newly added client appears on dashboard; clicking opens short details & quick AM/PM attendance
     await expect(page.getByText("Ananya Rao")).toBeVisible();
     await page.getByRole("button", { name: "Add Attendance" }).first().click();
@@ -392,8 +394,8 @@ test.describe("Interactive auth and role-guarded portal flows (with mocked Supab
     expect(adminAttOverflow, "Mobile overflow on /admin/attendance").toBe(false);
 
     await page.getByRole("button", { name: "Present", exact: true }).click();
-    await page.getByRole("button", { name: "Save Attendance" }).click();
-    await expect(page.getByText("Attendance saved successfully.")).toBeVisible();
+    await page.getByRole("button", { name: "Mark Attendance", exact: true }).click();
+    await expect(page.getByText("Marked Ananya Rao as Present.")).toBeVisible();
 
     // Verify browser refresh keeps state
     await page.reload();

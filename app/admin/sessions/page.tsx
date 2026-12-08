@@ -17,6 +17,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth/auth-context";
+import {
+  getCachedData,
+  invalidateStudioCache,
+  setCachedData,
+} from "@/lib/cache/studio-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { sessionSchema } from "@/lib/validation/schemas";
 import {
@@ -57,6 +62,15 @@ import type { z } from "zod";
 
 type SessionFormValues = z.infer<typeof sessionSchema>;
 
+interface SessionsCachePayload {
+  sessions: YogaSession[];
+  batches: Batch[];
+  participants: SessionParticipant[];
+  attendance: AttendanceRecord[];
+}
+
+const SESSIONS_CACHE_KEY = "admin-sessions";
+
 function SessionsPageContent() {
   const searchParams = useSearchParams();
   const { studioSettings, publicStudio } = useAuth();
@@ -67,12 +81,21 @@ function SessionsPageContent() {
     ? studioSettings.default_session_time.slice(0, 5)
     : "07:00";
 
-  const [loading, setLoading] = useState(true);
+  const [initialCache] = useState<SessionsCachePayload | null>(() =>
+    getCachedData<SessionsCachePayload>(SESSIONS_CACHE_KEY),
+  );
+  const [loading, setLoading] = useState(() => !initialCache);
   const [error, setError] = useState<string | null>(null);
-  const [sessions, setSessions] = useState<YogaSession[]>([]);
-  const [batches, setBatches] = useState<Batch[]>([]);
-  const [participants, setParticipants] = useState<SessionParticipant[]>([]);
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+  const [sessions, setSessions] = useState<YogaSession[]>(
+    () => initialCache?.sessions ?? [],
+  );
+  const [batches, setBatches] = useState<Batch[]>(() => initialCache?.batches ?? []);
+  const [participants, setParticipants] = useState<SessionParticipant[]>(
+    () => initialCache?.participants ?? [],
+  );
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(
+    () => initialCache?.attendance ?? [],
+  );
 
   const [statusFilter, setStatusFilter] = useState<"all" | SessionStatus>("all");
   const [batchFilter, setBatchFilter] = useState("all");
@@ -106,7 +129,7 @@ function SessionsPageContent() {
   });
 
   const loadData = useCallback(() => {
-    setLoading(true);
+    invalidateStudioCache();
     setError(null);
     setRefreshTick((n) => n + 1);
   }, []);
@@ -145,13 +168,22 @@ function SessionsPageContent() {
         }
 
         if (!active) return;
+        const loadedBatches = (batchesRes.data ?? []) as Batch[];
         setSessions(loadedSessions);
-        setBatches((batchesRes.data ?? []) as Batch[]);
+        setBatches(loadedBatches);
         setParticipants(partList);
         setAttendance(attList);
+        setCachedData<SessionsCachePayload>(SESSIONS_CACHE_KEY, {
+          sessions: loadedSessions,
+          batches: loadedBatches,
+          participants: partList,
+          attendance: attList,
+        });
       } catch (err) {
         if (!active) return;
-        setError(toHumanErrorMessage(err, "Unable to load yoga sessions."));
+        if (!getCachedData<SessionsCachePayload>(SESSIONS_CACHE_KEY)) {
+          setError(toHumanErrorMessage(err, "Unable to load yoga sessions."));
+        }
       } finally {
         if (active) setLoading(false);
       }
