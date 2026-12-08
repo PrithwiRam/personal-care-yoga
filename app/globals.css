@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+:root {
+  --background: #e5d9c3;
+  --foreground: #263328;
+  --card: #f4ece0;
+  --card-foreground: #263328;
+  --popover: #f4ece0;
+  --popover-foreground: #263328;
+  --primary: #557659;
+  --primary-foreground: #f8f2e6;
+  --sage: #739476;
+  --sage-soft: #d1e0ce;
+  --secondary: #dfd2ba;
+  --secondary-foreground: #263328;
+  --muted: #e6dac4;
+  --muted-foreground: #4c5b4e;
+  --accent: #d1e0ce;
+  --accent-foreground: #39563e;
+  --destructive: #b55959;
+  --destructive-soft: #f5e2df;
+  --destructive-foreground: #7f3131;
+  --neutral: #7d867e;
+  --border: #c9b99e;
+  --input: #bfa989;
+  --ring: #6e9071;
+  --radius: 1rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-sage: var(--sage);
+  --color-sage-soft: var(--sage-soft);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-neutral: var(--neutral);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  border-color: var(--border);
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+}
+
+html,
+body {
+  background-color: #e5d9c3;
+  background-image:
+    linear-gradient(
+      135deg,
+      rgba(137, 168, 139, 0.42) 0%,
+      rgba(229, 217, 195, 0.92) 48%,
+      rgba(125, 158, 128, 0.45) 100%
+    );
+  background-attachment: fixed;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Visible keyboard focus ring across all interactive elements */
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Print styles for attendance reports and registers */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-break-avoid {
+    break-inside: avoid;
+  }
+}

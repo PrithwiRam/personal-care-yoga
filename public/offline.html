@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Offline - Personal Care Yoga</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", sans-serif;
+        background: linear-gradient(135deg, #c6d7c2 0%, #e7dac4 50%, #bed2ba 100%);
+        color: #263328;
+        display: flex;
+        min-height: 100vh;
+        align-items: center;
+        justify-content: center;
+        padding: 1.5rem;
+      }
+      .card {
+        max-width: 420px;
+        width: 100%;
+        background: #f4ece0;
+        border: 1px solid #c8b89d;
+        border-radius: 1.5rem;
+        padding: 2rem;
+        text-align: center;
+        box-shadow: 0 10px 30px rgba(38, 51, 40, 0.12);
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 58px;
+        height: 58px;
+        border-radius: 24%;
+        background: #d1e0ce;
+        margin-bottom: 1rem;
+      }
+      h1 {
+        margin: 0 0 0.5rem;
+        font-size: 1.35rem;
+        color: #39563e;
+      }
+      p {
+        margin: 0 0 1.25rem;
+        font-size: 0.925rem;
+        line-height: 1.5;
+        color: #4c5b4e;
+      }
+      button {
+        background: #557659;
+        color: #f8f2e6;
+        border: none;
+        border-radius: 0.75rem;
+        padding: 0.75rem 1.25rem;
+        font-size: 0.9rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="badge">
+        <img src="/logo.svg" alt="Studio logo" width="36" height="36" />
+      </div>
+      <h1>You Are Offline</h1>
+      <p>
+        An active internet connection is required to sign in, view live attendance records, and save studio updates safely.
+      </p>
+      <button type="button" onclick="window.location.reload()">Try Again</button>
+    </main>
+  </body>
+</html>
